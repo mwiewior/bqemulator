@@ -535,7 +535,7 @@ class TestSpecializedTypesGeography:
         )
         table = pa.Table.from_arrays([pa.array([wkb], type=pa.binary())], schema=pa.schema([field]))
         rows = arrow_table_to_bq_rows(table)
-        assert rows == [{"f": [{"v": "POINT (1 2)"}]}]
+        assert rows == [{"f": [{"v": "POINT(1 2)"}]}]
 
     def test_insertall_wkt_to_hex(self) -> None:
         field = pa.field("g", pa.string(), metadata={"bq_type": "GEOGRAPHY"})

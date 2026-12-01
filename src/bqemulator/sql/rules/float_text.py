@@ -39,9 +39,9 @@ def _is_float(operand: exp.Expression) -> bool:
 def _is_unknown(operand: exp.Expression) -> bool:
     """True when the operand's type is not statically known, so DuckDB must decide."""
     operand = _unwrap(operand)
-    if isinstance(operand, (exp.Literal, exp.Null, exp.Boolean)):
-        return False
-    if isinstance(operand, exp.Cast):
+    # Only a bare column or UNNEST/alias reference can hide a FLOAT64; function calls and other
+    # expressions are generated or relied on by other rules (JSON extractors, LENGTH dispatch).
+    if not isinstance(operand, exp.Column):
         return False
     kind = getattr(getattr(operand, "type", None), "this", None)
     return kind is None or kind == exp.DataType.Type.UNKNOWN

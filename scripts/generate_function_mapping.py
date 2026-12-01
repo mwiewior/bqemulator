@@ -355,7 +355,7 @@ def _inject_into_file(existing: str, generated: str) -> str:
     in place — preserving every byte outside the sentinels.
     """
     if SENTINEL_BEGIN in existing and SENTINEL_END in existing:
-        return _SENTINEL_BLOCK_RE.sub(generated, existing, count=1)
+        return _SENTINEL_BLOCK_RE.sub(lambda _m: generated, existing, count=1)
     suffix = "\n" if not existing.endswith("\n") else ""
     return f"{existing}{suffix}\n{generated}\n"
 
