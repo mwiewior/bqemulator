@@ -28,7 +28,7 @@ from bqemulator.catalog.models import (
     TimePartitioning,
 )
 from bqemulator.domain.errors import ResourceRef, resource_not_found
-from bqemulator.storage.sql_identifiers import quoted_table_ref
+from bqemulator.storage.sql_identifiers import quoted_table_ref, schema_name
 from bqemulator.storage.type_map import bq_schema_to_duckdb_columns
 
 router = APIRouter(prefix="/bigquery/v2", tags=["tables"])
@@ -440,7 +440,14 @@ async def delete_table(
     """Delete a table."""
     target_ref = quoted_table_ref(project_id, dataset_id, table_id)
     async with ctx.engine.write_lock():
-        ctx.engine.execute(f"DROP TABLE IF EXISTS {target_ref}")
+        # REST-created views and materialized views have physical backing tables.
+        view = ctx.engine.execute(
+            "SELECT 1 FROM duckdb_views() WHERE database_name = current_database() "
+            "AND schema_name = ? COLLATE NOCASE AND view_name = ? COLLATE NOCASE",
+            [schema_name(project_id, dataset_id), table_id],
+        ).fetchone()
+        kind = "VIEW" if view else "TABLE"
+        ctx.engine.execute(f"DROP {kind} IF EXISTS {target_ref}")
         ctx.catalog.delete_table(project_id, dataset_id, table_id)
         # Clean up the AUTO snapshots for this table and any
         # MV-dependency rows — no point in retaining snapshots of a
