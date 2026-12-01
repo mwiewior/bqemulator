@@ -586,7 +586,7 @@ def _arrow_field_to_table_field(  # type: ignore[no-any-unimported]
     * **Struct** → BigQuery ``RECORD`` type with the nested
       ``TableFieldSchema`` tuple recursively populated.
     * **Scalar** → BigQuery scalar type via
-      :func:`arrow_type_to_bq_type_name`.
+      :func:`arrow_field_to_bq_type_name`.
 
     The ``mode_override`` argument carries the catalog's NULL/NOT NULL
     flag from ``PRAGMA table_info`` for top-level columns; nested
@@ -596,7 +596,7 @@ def _arrow_field_to_table_field(  # type: ignore[no-any-unimported]
 
     Pinned by ``information_schema/is_columns_with_struct_field``.
     """
-    from bqemulator.storage.arrow_bridge import arrow_type_to_bq_type_name
+    from bqemulator.storage.arrow_bridge import arrow_field_to_bq_type_name
 
     arrow_type = arrow_field.type
     if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type):
@@ -620,7 +620,7 @@ def _arrow_field_to_table_field(  # type: ignore[no-any-unimported]
         )
     return TableFieldSchema(
         name=arrow_field.name,
-        type=arrow_type_to_bq_type_name(arrow_type),
+        type=arrow_field_to_bq_type_name(arrow_field),
         mode=mode_override or "NULLABLE",
     )
 

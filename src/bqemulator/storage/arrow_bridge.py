@@ -697,6 +697,21 @@ def arrow_type_to_bq_type_name(arrow_type: Any) -> str:
     return "STRING"
 
 
+def arrow_field_to_bq_type_name(field: pa.Field) -> str:
+    """Map a scalar Arrow field to a BigQuery type name, reading its metadata.
+
+    A DuckDB ``GEOMETRY`` column exports as Arrow ``binary`` tagged
+    ``geoarrow.wkb``: it is ``GEOGRAPHY``, not ``BYTES``. The catalog
+    sync of ``CREATE TABLE`` / CTAS and the materialized-view manager
+    go through here, so a ``GEOGRAPHY`` column made by DDL is cataloged
+    as the one made through ``tables.insert`` is, and ``insertAll``
+    takes its WKT values.
+    """
+    if _is_geometry_field(field):
+        return "GEOGRAPHY"
+    return arrow_type_to_bq_type_name(field.type)
+
+
 def introspect_arrow_schema(engine: Any, target_ref: str) -> Any:
     """Return the Arrow schema of a DuckDB table referenced by ``target_ref``.
 
@@ -710,6 +725,7 @@ def introspect_arrow_schema(engine: Any, target_ref: str) -> Any:
 
 
 __all__ = [
+    "arrow_field_to_bq_type_name",
     "arrow_table_to_bq_rows",
     "arrow_type_to_bq_type_name",
     "bq_rows_to_arrow",

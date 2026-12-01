@@ -257,6 +257,9 @@ def _resolve_bq_type(field: pa.Field, inner_type: pa.DataType) -> str:
       ``COUNT_IF`` aggregates promote to ``HUGEINT``, which Arrow
       encodes as ``decimal128(38, 0)``. Without the override the column
       surfaces as NUMERIC even though BigQuery returns INTEGER.
+    * ``GEOMETRY`` — Arrow ``binary`` tagged ``geoarrow.wkb`` (on the
+      field, or on a list's element field): ``GEOGRAPHY``, whose rows
+      go out as WKT, not ``BYTES``, which a client decodes as base64.
 
     Every other Arrow-derived mapping flows through
     :func:`_arrow_type_to_bq_type` unchanged.
@@ -269,6 +272,13 @@ def _resolve_bq_type(field: pa.Field, inner_type: pa.DataType) -> str:
             return "JSON"
         if decoded == "HUGEINT":
             return "INTEGER"
+    from bqemulator.storage.arrow_bridge import arrow_field_to_bq_type_name
+
+    element = field
+    if pa.types.is_list(field.type) or pa.types.is_large_list(field.type):
+        element = field.type.value_field
+    if arrow_field_to_bq_type_name(element) == "GEOGRAPHY":
+        return "GEOGRAPHY"
     return _arrow_type_to_bq_type(inner_type)
 
 

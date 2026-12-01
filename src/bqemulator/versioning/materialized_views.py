@@ -289,7 +289,7 @@ class MaterializedViewManager:
     ) -> TableSchema:
         """Inspect the freshly-materialised table to build a TableSchema."""
         from bqemulator.storage.arrow_bridge import (
-            arrow_type_to_bq_type_name,
+            arrow_field_to_bq_type_name,
             introspect_arrow_schema,
         )
 
@@ -298,7 +298,7 @@ class MaterializedViewManager:
         fields = tuple(
             TableFieldSchema(
                 name=schema.field(i).name,
-                type=arrow_type_to_bq_type_name(schema.field(i).type),
+                type=arrow_field_to_bq_type_name(schema.field(i)),
                 mode="NULLABLE",
             )
             for i in range(len(schema))
