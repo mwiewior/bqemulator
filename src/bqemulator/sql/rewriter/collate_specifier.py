@@ -80,6 +80,12 @@ def _rewrite_collate_nodes(tree: exp.Expression) -> bool:
             # A column's collation affects comparison and grouping while preserving its value.
             constraint.set("this", exp.var("und_ci"))
             modified = True
+        elif constraint.this == exp.Literal.string(""):
+            column = constraint.find_ancestor(exp.ColumnDef)
+            if column is not None and column.kind.is_type("TEXT", "VARCHAR"):
+                # Explicit empty collation opts out of any inherited collation.
+                constraint.set("this", exp.var("C"))
+                modified = True
     for node in list(tree.find_all(exp.Collate)):
         replacement = _build_replacement(node)
         if replacement is None:
