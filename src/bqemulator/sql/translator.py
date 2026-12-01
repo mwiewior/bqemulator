@@ -105,6 +105,20 @@ def _pin_numeric_precision(tree: exp.Expression) -> None:
             )
 
 
+def _group_wide_concats(tree: exp.Expression) -> None:
+    """Bound the depth of SQLGlot's null-propagating CAST/|| chain when reparsed."""
+    width = 16
+    for concat in list(tree.find_all(exp.Concat)):
+        args = concat.expressions
+        while len(args) > width:
+            groups = []
+            for start in range(0, len(args), width):
+                chunk = args[start : start + width]
+                groups.append(exp.Paren(this=exp.Concat(**{**concat.args, "expressions": chunk})))
+            concat.set("expressions", groups)
+            args = groups
+
+
 def _transpile_to_duckdb(bq_sql: str) -> list[str]:
     """Transpile BigQuery SQL to DuckDB, pinning NUMERIC precision on the way.
 
@@ -118,6 +132,7 @@ def _transpile_to_duckdb(bq_sql: str) -> list[str]:
             out.append("")
             continue
         _pin_numeric_precision(tree)
+        _group_wide_concats(tree)
         out.append(duckdb_dialect.generate(tree, copy=False, pretty=False))
     return out
 
