@@ -408,19 +408,19 @@ class StAsTextBqWktRule(TranslationRule):
     Registered before :class:`SpatialRenameRule`, which would otherwise
     rename the call first. The helper-UDF rules build their own inner
     ``ST_AsText`` nodes, which this rule never sees: the pass walks a
-    snapshot of the tree. The row path uses
+    snapshot of the tree, so it never visits its own new node either,
+    and a user's own ``REGEXP_REPLACE(ST_ASTEXT(g), ...)`` is wrapped
+    like any other call. The row path uses
     :func:`bqemulator.types.geography.bq_wkt`.
     """
 
     name = "ST_ASTEXT_BQ_WKT"
 
     def applies_to(self, node: exp.Expression) -> bool:
-        """Match a one-argument ``ST_ASTEXT`` call not already wrapped."""
+        """Match a one-argument ``ST_ASTEXT`` call."""
         if not isinstance(node, exp.Anonymous):
             return False
-        if str(node.this).upper() != "ST_ASTEXT" or len(node.expressions) != 1:
-            return False
-        return not isinstance(node.parent, exp.RegexpReplace)
+        return str(node.this).upper() == "ST_ASTEXT" and len(node.expressions) == 1
 
     def rewrite(self, node: exp.Expression) -> exp.Expression:
         """Wrap the DuckDB call in a ``regexp_replace`` that drops the space."""
