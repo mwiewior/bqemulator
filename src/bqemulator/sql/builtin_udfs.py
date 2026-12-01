@@ -850,6 +850,13 @@ def bqemu_format_timestamp_iso(
         ts = ts.replace(tzinfo=_datetime.UTC)
     local_ts = ts.astimezone(target_tz)
     py_fmt = _EZ_SPECIFIER_RE.sub("%z", fmt)
+    # strftime has no millisecond directive. Consume %% in pairs so literals survive.
+    py_fmt = re.sub(
+        r"%%|%E3S",
+        lambda m: f"{local_ts.second:02d}.{local_ts.microsecond // 1000:03d}"
+        if m.group() == "%E3S" else m.group(),
+        py_fmt,
+    )
     rendered = local_ts.strftime(py_fmt)
     # Python's ``%z`` produces ``+HHMM`` (no colon). Re-insert the colon
     # at every ``%z``-derived offset so the on-the-wire shape matches
