@@ -565,6 +565,10 @@ def _e4y_to_strftime(fmt: str) -> str | None:
             found = True
             i += 4
             continue
+        if fmt.startswith("%E3S", i):
+            out.append("%S.%g")
+            i += 4
+            continue
         if fmt[i] == "%" and i + 1 < n:
             if fmt[i + 1] == "Y":
                 return None
