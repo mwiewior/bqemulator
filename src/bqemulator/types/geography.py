@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import binascii
 from dataclasses import dataclass
+import re
 import threading
 from typing import TYPE_CHECKING
 
@@ -181,7 +182,28 @@ def wkb_to_wkt(wkb: bytes) -> str:
     ).fetchone()
     if row is None or row[0] is None:
         return ""
-    return str(row[0])
+    return bq_wkt(str(row[0]))
+
+
+#: A space between a WKT shape kind and its ``(``: DuckDB writes
+#: ``POINT (1 2)``, BigQuery ``POINT(1 2)``. A coordinate is never a
+#: letter, so only a kind keyword (``POINT``, ``GEOMETRYCOLLECTION``,
+#: nested ones included) matches.
+_KIND_SPACE = re.compile(r"(?<=[A-Z]) \(")
+
+#: The same pattern for DuckDB's ``regexp_replace`` (RE2, no lookbehind):
+#: the letter is captured and written back.
+KIND_SPACE_SQL_PATTERN = r"([A-Z]) \("
+KIND_SPACE_SQL_REPLACEMENT = r"\1("
+
+
+def bq_wkt(wkt: str) -> str:
+    """Write DuckDB's WKT as BigQuery does, with no space before ``(``.
+
+    ``POINT (1 2)`` → ``POINT(1 2)``; ``GEOMETRYCOLLECTION (POINT (1 2))``
+    → ``GEOMETRYCOLLECTION(POINT(1 2))``; ``POINT EMPTY`` is kept.
+    """
+    return _KIND_SPACE.sub("(", wkt)
 
 
 def _ensure_conv_conn() -> duckdb.DuckDBPyConnection:
@@ -221,7 +243,10 @@ __all__ = [
     "COLLECTION_TYPES",
     "DIRECT_MAPPINGS",
     "RENAME_MAPPINGS",
+    "KIND_SPACE_SQL_PATTERN",
+    "KIND_SPACE_SQL_REPLACEMENT",
     "SpatialFunctionMapping",
+    "bq_wkt",
     "wkb_bytes_to_hex",
     "wkb_hex_to_bytes",
 ]
