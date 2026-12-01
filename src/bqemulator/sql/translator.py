@@ -160,6 +160,35 @@ def _wide_decimal_comparisons(tree: exp.Expression) -> None:
         pred.replace(exp.Anonymous(this="bqemu_wide_decimal_compare", expressions=args))
 
 
+def _bytes_column_limits(tree: exp.Expression) -> None:
+    """DuckDB BLOB has no length parameter. Enforce BYTES(L) when a row is written."""
+    if (
+        not isinstance(tree, exp.Create)
+        or tree.kind != "TABLE"
+        or not isinstance(tree.this, exp.Schema)
+    ):
+        return
+    for column in tree.this.expressions:
+        if not isinstance(column, exp.ColumnDef):
+            continue
+        dtype = column.kind
+        if not dtype or not dtype.is_type(exp.DataType.Type.BINARY) or len(dtype.expressions) != 1:
+            continue
+        size = dtype.expressions[0].this
+        if (
+            not isinstance(size, exp.Literal)
+            or not size.is_int
+            or not 1 <= int(size.this) <= 10_485_760
+        ):
+            continue
+        dtype.set("expressions", [])
+        length = exp.Anonymous(
+            this="OCTET_LENGTH", expressions=[exp.Column(this=column.this.copy())]
+        )
+        constraint = exp.CheckColumnConstraint(this=exp.LTE(this=length, expression=size.copy()))
+        column.append("constraints", exp.ColumnConstraint(kind=constraint))
+
+
 def _group_wide_concats(tree: exp.Expression) -> None:
     """Bound the depth of SQLGlot's null-propagating CAST/|| chain when reparsed."""
     width = 16
@@ -187,6 +216,7 @@ def _transpile_to_duckdb(bq_sql: str) -> list[str]:
             out.append("")
             continue
         _pin_numeric_precision(tree)
+        _bytes_column_limits(tree)
         _wide_decimal_comparisons(tree)
         _group_wide_concats(tree)
         out.append(duckdb_dialect.generate(tree, copy=False, pretty=False))
