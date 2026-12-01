@@ -600,6 +600,33 @@ class FormatYearE4YRule(TranslationRule):
 
 
 @register
+class FormatMillisecondsRule(TranslationRule):
+    """Render the three-digit seconds directive for DATETIME and TIMESTAMP."""
+
+    name = "FORMAT_MILLISECONDS"
+    # Match a directive or an escaped percent, consuming the latter as a pair.
+    _tokens = re.compile(r"%%|%E3S")
+
+    def applies_to(self, node: exp.Expression) -> bool:
+        if not isinstance(node, exp.TimeToStr) or not isinstance(node.this, exp.Cast):
+            return False
+        fmt = node.args.get("format")
+        return (
+            node.this.to.is_type("TIMESTAMP", "TIMESTAMPNTZ", "TIMESTAMPTZ")
+            and isinstance(fmt, exp.Literal)
+            and fmt.is_string
+            and "%E3S" in self._tokens.findall(str(fmt.this))
+        )
+
+    def rewrite(self, node: exp.Expression) -> exp.Expression:
+        fmt = self._tokens.sub(
+            lambda m: "%S.%g" if m.group() == "%E3S" else m.group(),
+            str(node.args["format"].this),
+        )
+        return exp.Anonymous(this="STRFTIME", expressions=[node.this.copy(), exp.Literal.string(fmt)])
+
+
+@register
 class FormatDateYearPadRule(TranslationRule):
     """``FORMAT_DATE('…%Y…', d)`` → unpadded-year rewrite (years < 1000).
 
