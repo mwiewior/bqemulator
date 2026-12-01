@@ -102,6 +102,19 @@ class ExtractDateFromTimestampRule(TranslationRule):
 
 
 @register
+class ExtractMillisecondRule(TranslationRule):
+    """DuckDB includes the whole seconds in its millisecond date part."""
+
+    name = "EXTRACT_MILLISECOND"
+
+    def applies_to(self, node: exp.Expression) -> bool:
+        return isinstance(node, exp.Extract) and _extract_specifier(node) == "MILLISECOND"
+
+    def rewrite(self, node: exp.Expression) -> exp.Expression:
+        return exp.Paren(this=exp.Mod(this=node.copy(), expression=exp.Literal.number(1000)))
+
+
+@register
 class ExtractDayofweekRule(TranslationRule):
     """``EXTRACT(DAYOFWEEK FROM x)`` → ``EXTRACT(DAYOFWEEK FROM x) + 1``.
 
