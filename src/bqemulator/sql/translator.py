@@ -15,7 +15,7 @@ tasks concurrently.
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -107,7 +107,12 @@ def _pin_numeric_precision(tree: exp.Expression) -> None:
             )
 
 
-def _wide_integer_literal(node: exp.Expression) -> str | None:
+_BIGNUMERIC_MIN = Decimal(f"-{2**255}e-38")
+_BIGNUMERIC_MAX = Decimal(f"{2**255 - 1}e-38")
+
+
+def _bignumeric_literal(node: exp.Expression) -> Decimal | None:
+    node = node.unnest()
     if (
         isinstance(node, exp.Cast)
         and node.to.is_type(exp.DataType.Type.BIGDECIMAL)
@@ -128,27 +133,27 @@ def _wide_integer_literal(node: exp.Expression) -> str | None:
         return None
     try:
         value = Decimal(arg.this)
+        # Match the 38-place GoogleSQL scale without rounding a 77-digit
+        # coefficient to Python's default precision on the way.
+        with localcontext() as ctx:
+            ctx.prec = 77
+            value = value.quantize(Decimal("1e-38"), rounding=ROUND_HALF_UP)
     except InvalidOperation:
         return None
-    # BigQuery's signed 256-bit coefficient has scale 38. DuckDB DECIMAL
-    # stops at 38 digits. Only route in-range integral thresholds it cannot hold.
-    limit = (2**255 - 1) // 10**38
-    if value.adjusted() != 38 or value != value.to_integral_value() or value.copy_abs() > limit:
-        return None
-    return str(int(value))
+    return value if _BIGNUMERIC_MIN <= value <= _BIGNUMERIC_MAX else None
 
 
 def _wide_decimal_comparisons(tree: exp.Expression) -> None:
     comparisons = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
     for pred in list(tree.find_all(*comparisons)):
         operands = (pred.this, pred.expression)
-        wide = [_wide_integer_literal(arg) for arg in operands]
-        if not any(wide):
+        literals = [_bignumeric_literal(arg) for arg in operands]
+        if not any(v is not None and v.adjusted() == 38 for v in literals):
             continue
         args = []
-        for arg, literal in zip(operands, wide, strict=True):
+        for arg, literal in zip(operands, literals, strict=True):
             if literal is not None:
-                args.extend((exp.Literal.string(literal), exp.Literal.string("BIGNUMERIC")))
+                args.extend((exp.Literal.string(str(literal)), exp.Literal.string("BIGNUMERIC")))
             else:
                 args.extend(
                     (
