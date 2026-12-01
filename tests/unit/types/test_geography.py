@@ -66,11 +66,11 @@ class TestWKBToWKT:
         )
 
     def test_point_wkb_to_wkt(self, point_wkb: bytes) -> None:
-        assert wkb_to_wkt(point_wkb) == "POINT (1 2)"
+        assert wkb_to_wkt(point_wkb) == "POINT(1 2)"
 
     def test_wkb_to_wkt_rejects_non_bytes(self) -> None:
         with pytest.raises(TypeError, match="expected bytes"):
             wkb_to_wkt("not bytes")  # type: ignore[arg-type]
 
     def test_wkb_to_wkt_accepts_bytearray(self, point_wkb: bytes) -> None:
-        assert wkb_to_wkt(bytearray(point_wkb)) == "POINT (1 2)"
+        assert wkb_to_wkt(bytearray(point_wkb)) == "POINT(1 2)"

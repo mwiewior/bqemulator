@@ -50,7 +50,7 @@ table below maps each BigQuery view to its rewriter function.
 
 > **Auto-generated.** Edit translation rules under [`src/bqemulator/sql/rules/`](https://github.com/jjviscomi/bqemulator/blob/main/src/bqemulator/sql/rules/) or rewriters under [`src/bqemulator/sql/rewriter/`](https://github.com/jjviscomi/bqemulator/blob/main/src/bqemulator/sql/rewriter/), then run `make function-mapping` to regenerate this block. The CI gate (`--check`) refuses to merge a PR whose committed registry has drifted from the live source. Per-rule docstring summaries are extracted as the cell text — if a cell reads wrong, edit the rule's docstring.
 
-- **Registered rules**: 95 (13 rule modules)
+- **Registered rules**: 99 (14 rule modules)
 - **Rewriter functions**: 24 (24 rewriter modules; the INFORMATION_SCHEMA rewriter has its own hand-maintained per-view table below)
 
 ### Translation rules (post-transpile AST passes)
@@ -71,8 +71,10 @@ table below maps each BigQuery view to its rewriter function.
 | Date / time / timestamp | `CURRENT_DATETIME([tz])` | `CAST(CURRENT_TIMESTAMP AT TIME ZONE tz AS DATETIME)` | `CURRENT_DATETIME` |
 | Date / time / timestamp | `EXTRACT(DATE FROM ts)` | `CAST(ts AS DATE)` | `EXTRACT_DATE_FROM_TS` |
 | Date / time / timestamp | `EXTRACT(DAYOFWEEK FROM x)` | `EXTRACT(DAYOFWEEK FROM x) + 1` | `EXTRACT_DAYOFWEEK` |
+| Date / time / timestamp | DuckDB includes the whole seconds in its millisecond date part | — | `EXTRACT_MILLISECOND` |
 | Date / time / timestamp | `EXTRACT(WEEK FROM x)` | Sunday-start week number | `EXTRACT_WEEK_SUNDAY_START` |
 | Date / time / timestamp | `FORMAT_DATE('…%Y…', d)` | unpadded-year rewrite (years < 1000) | `FORMAT_DATE_YEAR_PAD` |
+| Date / time / timestamp | Render the three-digit seconds directive for DATETIME and TIMESTAMP | — | `FORMAT_MILLISECONDS` |
 | Date / time / timestamp | `FORMAT(fmt, args…)` | `printf(fmt, args…)` | `FORMAT_PRINTF` |
 | Date / time / timestamp | `FORMAT_TIME(fmt, t)` | `STRFTIME(DATE '1970-01-01' + t, fmt)` | `FORMAT_TIME` |
 | Date / time / timestamp | `FORMAT_DATE` / `FORMAT_DATETIME` with `%E4Y` | DuckDB `STRFTIME` with `%Y` | `FORMAT_YEAR_E4Y` |
@@ -131,6 +133,7 @@ table below maps each BigQuery view to its rewriter function.
 | GEOGRAPHY (spheroidal) | Rename BigQuery `ST_*` calls to their DuckDB equivalents | — | `ST_*_RENAME` |
 | GEOGRAPHY (spheroidal) | `ST_AREA(g)` | `bqemu_st_area_spheroidal(ST_AsText(g))` | `ST_AREA_SPHEROIDAL` |
 | GEOGRAPHY (spheroidal) | `ST_AsGeoJSON(g)` | `CAST(ST_AsGeoJSON(g) AS VARCHAR)` | `ST_ASGEOJSON_STRING_TYPE` |
+| GEOGRAPHY (spheroidal) | `ST_ASTEXT(g)` | `regexp_replace(ST_AsText(g), '([A-Z]) \(', '\1(', 'g')` | `ST_ASTEXT_BQ_WKT` |
 | GEOGRAPHY (spheroidal) | `ST_DISTANCE(g1, g2)` | `bqemu_st_distance_spheroidal(ST_AsText(g1), ST_AsText(g2))` | `ST_DISTANCE_SPHEROIDAL` |
 | GEOGRAPHY (spheroidal) | `ST_DWITHIN(g1, g2, d)` | `bqemu_st_distance_spheroidal(g1, g2) <= d` | `ST_DWITHIN_SPHEROIDAL` |
 | GEOGRAPHY (spheroidal) | `ST_GEOGFROMWKB(bytes)` | `ST_GeomFromHEXWKB(hex(bytes))` | `ST_GEOGFROMWKB` |
@@ -152,6 +155,7 @@ table below maps each BigQuery view to its rewriter function.
 | String / bytes helpers | `TO_BASE32(blob)` | `bqemu_to_base32(blob)` | `TO_BASE32` |
 | String / bytes helpers | `TO_CODE_POINTS(s)` | `list_transform(string_split(s, ''), c -> ord(c))` | `TO_CODE_POINTS` |
 | String / bytes helpers | `UPPER(s)` | `bqemu_upper_unicode(s)` | `UPPER_UNICODE` |
+| Other | Strip the `.0` DuckDB appends to a whole-valued double cast to text; zero is `0` | — | `FLOAT_TO_STRING` |
 
 ### Pre-translator rewriters (run before SQLGlot transpile)
 
