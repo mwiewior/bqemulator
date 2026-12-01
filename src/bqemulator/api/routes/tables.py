@@ -440,6 +440,8 @@ async def delete_table(
     """Delete a table."""
     target_ref = quoted_table_ref(project_id, dataset_id, table_id)
     async with ctx.engine.write_lock():
+        if ctx.catalog.get_table(project_id, dataset_id, table_id) is None:
+            raise resource_not_found(ResourceRef("table", project_id, dataset_id, table_id))
         # REST-created views and materialized views have physical backing tables.
         view = ctx.engine.execute(
             "SELECT 1 FROM duckdb_views() WHERE database_name = current_database() "
