@@ -102,6 +102,19 @@ class ExtractDateFromTimestampRule(TranslationRule):
 
 
 @register
+class ExtractMillisecondRule(TranslationRule):
+    """DuckDB includes the whole seconds in its millisecond date part."""
+
+    name = "EXTRACT_MILLISECOND"
+
+    def applies_to(self, node: exp.Expression) -> bool:
+        return isinstance(node, exp.Extract) and _extract_specifier(node) == "MILLISECOND"
+
+    def rewrite(self, node: exp.Expression) -> exp.Expression:
+        return exp.Paren(this=exp.Mod(this=node.copy(), expression=exp.Literal.number(1000)))
+
+
+@register
 class ExtractDayofweekRule(TranslationRule):
     """``EXTRACT(DAYOFWEEK FROM x)`` → ``EXTRACT(DAYOFWEEK FROM x) + 1``.
 
@@ -536,6 +549,100 @@ def _split_format_on_year(fmt: str) -> list[str]:
 _MIN_YEAR_SPLIT_PARTS = 2
 
 
+def _e4y_to_strftime(fmt: str) -> str | None:
+    """Return ``fmt`` with every real ``%E4Y`` turned into DuckDB's ``%Y``.
+
+    ``None`` when it holds none, or also holds a plain ``%Y`` (left to
+    :class:`FormatDateYearPadRule`). ``%%`` stays a literal percent, so ``%%E4Y`` is literal
+    text, never a directive.
+    """
+    out: list[str] = []
+    found = False
+    i, n = 0, len(fmt)
+    while i < n:
+        if fmt.startswith("%E4Y", i):
+            out.append("%Y")
+            found = True
+            i += 4
+            continue
+        if fmt.startswith("%E3S", i):
+            out.append("%S.%g")
+            i += 4
+            continue
+        if fmt[i] == "%" and i + 1 < n:
+            if fmt[i + 1] == "Y":
+                return None
+            out.append(fmt[i : i + 2])
+            i += 2
+            continue
+        out.append(fmt[i])
+        i += 1
+    return "".join(out) if found else None
+
+
+@register
+class FormatYearE4YRule(TranslationRule):
+    """``FORMAT_DATE`` / ``FORMAT_DATETIME`` with ``%E4Y`` → DuckDB ``STRFTIME`` with ``%Y``.
+
+    BigQuery's ``%E4Y`` is a four-digit, zero-padded year; DuckDB's ``STRFTIME`` rejects the
+    specifier outright (``Unrecognized format for strftime/strptime: %E``) but its own ``%Y``
+    already zero-pads to four digits, which is exactly ``%E4Y``. Emitted as an anonymous
+    ``STRFTIME`` call so :class:`FormatDateYearPadRule` - which deliberately *un*-pads a plain
+    ``%Y`` - never sees the result.
+    """
+
+    name = "FORMAT_YEAR_E4Y"
+
+    def applies_to(self, node: exp.Expression) -> bool:
+        """Match ``STRFTIME(…, '<string literal with %E4Y>')``."""
+        if not isinstance(node, exp.TimeToStr):
+            return False
+        fmt = node.args.get("format")
+        return (
+            isinstance(fmt, exp.Literal)
+            and fmt.is_string
+            and _e4y_to_strftime(str(fmt.this)) is not None
+        )
+
+    def rewrite(self, node: exp.Expression) -> exp.Expression:
+        """Emit ``STRFTIME(value, '<format with %Y>')``."""
+        fmt = node.args.get("format")
+        value = node.this
+        rewritten = _e4y_to_strftime(str(fmt.this)) if isinstance(fmt, exp.Literal) else None
+        if value is None or rewritten is None:
+            return node
+        return exp.Anonymous(
+            this="STRFTIME", expressions=[value.copy(), exp.Literal.string(rewritten)]
+        )
+
+
+@register
+class FormatMillisecondsRule(TranslationRule):
+    """Render the three-digit seconds directive for DATETIME and TIMESTAMP."""
+
+    name = "FORMAT_MILLISECONDS"
+    # Match a directive or an escaped percent, consuming the latter as a pair.
+    _tokens = re.compile(r"%%|%E3S")
+
+    def applies_to(self, node: exp.Expression) -> bool:
+        if not isinstance(node, exp.TimeToStr) or not isinstance(node.this, exp.Cast):
+            return False
+        fmt = node.args.get("format")
+        return (
+            node.this.to.is_type("TIMESTAMP", "TIMESTAMPNTZ", "TIMESTAMPTZ")
+            and isinstance(fmt, exp.Literal)
+            and fmt.is_string
+            and "%E3S" in self._tokens.findall(str(fmt.this))
+        )
+
+    def rewrite(self, node: exp.Expression) -> exp.Expression:
+        fmt = self._tokens.sub(
+            lambda m: "%S.%g" if m.group() == "%E3S" else m.group(),
+            str(node.args["format"].this),
+        )
+        return exp.Anonymous(this="STRFTIME", expressions=[node.this.copy(), exp.Literal.string(fmt)])
+
+
 @register
 class FormatDateYearPadRule(TranslationRule):
     """``FORMAT_DATE('…%Y…', d)`` → unpadded-year rewrite (years < 1000).
@@ -910,6 +1017,7 @@ __all__ = [
     "FormatDateYearPadRule",
     "FormatPrintfRule",
     "FormatTimeRule",
+    "FormatYearE4YRule",
     "JsonTypeLowerRule",
     "ParseDatetimeRule",
     "ParseTimestampUtcRule",
@@ -917,3 +1025,26 @@ __all__ = [
     "TimeTruncRule",
     "TimestampTruncWeekZoneSundayRule",
 ]
+
+
+@register
+class CurrentDatetimeRule(TranslationRule):
+    """``CURRENT_DATETIME([tz])`` → ``CAST(CURRENT_TIMESTAMP AT TIME ZONE tz AS DATETIME)``.
+
+    DuckDB has no ``current_datetime`` (BigQuery's call failed with ``Function not
+    found``). BigQuery returns the current wall-clock DATETIME - no zone - in ``tz``,
+    UTC when omitted; ``CURRENT_TIMESTAMP AT TIME ZONE tz`` is exactly that instant's
+    naive local time in DuckDB.
+    """
+
+    name = "CURRENT_DATETIME"
+
+    def applies_to(self, node: exp.Expression) -> bool:
+        """Match the typed ``CurrentDatetime`` node."""
+        return isinstance(node, exp.CurrentDatetime)
+
+    def rewrite(self, node: exp.Expression) -> exp.Expression:
+        """Emit the zone-shifted ``CURRENT_TIMESTAMP`` as a DATETIME."""
+        zone = node.this.copy() if node.this is not None else exp.Literal.string("UTC")
+        shifted = exp.AtTimeZone(this=exp.CurrentTimestamp(), zone=zone)
+        return exp.Cast(this=shifted, to=exp.DataType.build("DATETIME"))

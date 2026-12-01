@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
+import sys
 from types import FrameType
 
 import uvicorn
@@ -115,6 +116,9 @@ class EmulatorServer:
 
     async def start(self) -> None:
         """Start all subsystems. Returns once the servers are accepting traffic."""
+        # SQLGlot renders several Python frames for each nested CAST / || pair
+        # in a wide view. Set the budget once, before accepting query jobs.
+        sys.setrecursionlimit(max(sys.getrecursionlimit(), 8000))
         configure_logging(level=self._settings.log_level, fmt=self._settings.log_format)
         configure_tracing(self._settings)
         _log.info(

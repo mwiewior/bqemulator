@@ -28,7 +28,12 @@ from sqlglot import exp
 
 from bqemulator.sql.rules import register
 from bqemulator.sql.rules._base import TranslationRule
-from bqemulator.types.geography import BQ_TO_DUCKDB, COLLECTION_TYPES
+from bqemulator.types.geography import (
+    BQ_TO_DUCKDB,
+    COLLECTION_TYPES,
+    KIND_SPACE_SQL_PATTERN,
+    KIND_SPACE_SQL_REPLACEMENT,
+)
 
 _GEOMETRY_TYPE_BQ: dict[str, str] = {
     "POINT": "ST_Point",
@@ -390,6 +395,41 @@ class StPerimeterSpheroidalRule(TranslationRule):
         return exp.Anonymous(
             this="bqemu_st_perimeter_spheroidal",
             expressions=[_astext(geom)],
+        )
+
+
+@register
+class StAsTextBqWktRule(TranslationRule):
+    """``ST_ASTEXT(g)`` → ``regexp_replace(ST_AsText(g), '([A-Z]) \\(', '\\1(', 'g')``.
+
+    DuckDB writes WKT with a space after each shape kind
+    (``POINT (1 2)``); BigQuery writes none (``POINT(1 2)``), so a check
+    that compares the text, or a ``LIKE 'POINT(%'``, would differ.
+    Registered before :class:`SpatialRenameRule`, which would otherwise
+    rename the call first. The helper-UDF rules build their own inner
+    ``ST_AsText`` nodes, which this rule never sees: the pass walks a
+    snapshot of the tree, so it never visits its own new node either,
+    and a user's own ``REGEXP_REPLACE(ST_ASTEXT(g), ...)`` is wrapped
+    like any other call. The row path uses
+    :func:`bqemulator.types.geography.bq_wkt`.
+    """
+
+    name = "ST_ASTEXT_BQ_WKT"
+
+    def applies_to(self, node: exp.Expression) -> bool:
+        """Match a one-argument ``ST_ASTEXT`` call."""
+        if not isinstance(node, exp.Anonymous):
+            return False
+        return str(node.this).upper() == "ST_ASTEXT" and len(node.expressions) == 1
+
+    def rewrite(self, node: exp.Expression) -> exp.Expression:
+        """Wrap the DuckDB call in a ``regexp_replace`` that drops the space."""
+        (geom,) = node.expressions
+        return exp.RegexpReplace(
+            this=exp.Anonymous(this="ST_AsText", expressions=[geom.copy()]),
+            expression=exp.Literal.string(KIND_SPACE_SQL_PATTERN),
+            replacement=exp.Literal.string(KIND_SPACE_SQL_REPLACEMENT),
+            modifiers=exp.Literal.string("g"),
         )
 
 

@@ -15,6 +15,8 @@ tasks concurrently.
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
+import re
 from typing import TYPE_CHECKING, Any
 
 import sqlglot
@@ -75,6 +77,155 @@ _UNSUPPORTED_KEYWORDS: frozenset[str] = frozenset(
         "ML.GENERATE_EMBEDDING",
     }
 )
+
+
+#: BigQuery's ``NUMERIC`` - a fixed ``DECIMAL(38, 9)``.
+_NUMERIC_PRECISION = 38
+_NUMERIC_SCALE = 9
+
+
+def _pin_numeric_precision(tree: exp.Expression) -> None:
+    """Give every unparameterised ``NUMERIC`` / ``DECIMAL`` type BigQuery's ``(38, 9)``, in place.
+
+    SQLGlot's DuckDB generator emits a BigQuery ``NUMERIC`` *type* (a DDL column, ``CAST(x AS
+    NUMERIC)``, a ``STRUCT`` field) as a bare ``DECIMAL``, which DuckDB reads as ``DECIMAL(18,
+    3)``: a fourth decimal is silently rounded away (``1234.5678`` → ``1234.568``) and anything
+    past 15 integer digits fails to cast. Done on the BigQuery AST, before generation, because
+    a re-parsed bare DuckDB ``DECIMAL`` already carries DuckDB's ``(18, 3)`` default and can no
+    longer be told apart from an explicit ``NUMERIC(18, 3)``; an identifier is never a
+    ``DataType`` node, so a column named ``numeric`` is untouched. ``BIGNUMERIC`` parses as
+    ``BIGDECIMAL`` and keeps its own handling.
+    """
+    for node in tree.find_all(exp.DataType):
+        if node.is_type(exp.DataType.Type.DECIMAL) and not node.expressions:
+            node.set(
+                "expressions",
+                [
+                    exp.DataTypeParam(this=exp.Literal.number(_NUMERIC_PRECISION)),
+                    exp.DataTypeParam(this=exp.Literal.number(_NUMERIC_SCALE)),
+                ],
+            )
+
+
+_BIGNUMERIC_MIN = Decimal(f"-{2**255}e-38")
+_BIGNUMERIC_MAX = Decimal(f"{2**255 - 1}e-38")
+
+
+def _bignumeric_literal(node: exp.Expression) -> Decimal | None:
+    node = node.unnest()
+    if (
+        isinstance(node, exp.Cast)
+        and node.to.is_type(exp.DataType.Type.BIGDECIMAL)
+        and not node.to.expressions
+    ):
+        arg = node.this
+    elif isinstance(node, exp.Anonymous) and node.name.lower() == "bqemu_to_bignumeric":
+        arg = next(iter(node.expressions), None)
+    else:
+        return None
+    if (
+        not isinstance(arg, exp.Literal)
+        or not arg.is_string
+        or not re.fullmatch(
+            r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", arg.this
+        )
+    ):
+        return None
+    try:
+        value = Decimal(arg.this)
+        # Match the 38-place GoogleSQL scale without rounding a 77-digit
+        # coefficient to Python's default precision on the way.
+        with localcontext() as ctx:
+            ctx.prec = 77
+            value = value.quantize(Decimal("1e-38"), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+    return value if _BIGNUMERIC_MIN <= value <= _BIGNUMERIC_MAX else None
+
+
+def _wide_decimal_comparisons(tree: exp.Expression) -> None:
+    comparisons = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+    for pred in list(tree.find_all(*comparisons)):
+        operands = (pred.this, pred.expression)
+        literals = [_bignumeric_literal(arg) for arg in operands]
+        if not any(v is not None and v.adjusted() == 38 for v in literals):
+            continue
+        args = []
+        for arg, literal in zip(operands, literals, strict=True):
+            if literal is not None:
+                args.extend((exp.Literal.string(str(literal)), exp.Literal.string("BIGNUMERIC")))
+            else:
+                args.extend(
+                    (
+                        exp.cast(arg.copy(), "TEXT"),
+                        exp.Anonymous(this="TYPEOF", expressions=[arg.copy()]),
+                    )
+                )
+        args.append(exp.Literal.string(pred.key))
+        pred.replace(exp.Anonymous(this="bqemu_wide_decimal_compare", expressions=args))
+
+
+def _bytes_column_limits(tree: exp.Expression) -> None:
+    """DuckDB BLOB has no length parameter. Enforce BYTES(L) when a row is written."""
+    if (
+        not isinstance(tree, exp.Create)
+        or tree.kind != "TABLE"
+        or not isinstance(tree.this, exp.Schema)
+    ):
+        return
+    for column in tree.this.expressions:
+        if not isinstance(column, exp.ColumnDef):
+            continue
+        dtype = column.kind
+        if not dtype or not dtype.is_type(exp.DataType.Type.BINARY) or len(dtype.expressions) != 1:
+            continue
+        size = dtype.expressions[0].this
+        if (
+            not isinstance(size, exp.Literal)
+            or not size.is_int
+            or not 1 <= int(size.this) <= 10_485_760
+        ):
+            continue
+        dtype.set("expressions", [])
+        length = exp.Anonymous(
+            this="OCTET_LENGTH", expressions=[exp.Column(this=column.this.copy())]
+        )
+        constraint = exp.CheckColumnConstraint(this=exp.LTE(this=length, expression=size.copy()))
+        column.append("constraints", exp.ColumnConstraint(kind=constraint))
+
+
+def _group_wide_concats(tree: exp.Expression) -> None:
+    """Bound the depth of SQLGlot's null-propagating CAST/|| chain when reparsed."""
+    width = 16
+    for concat in list(tree.find_all(exp.Concat)):
+        args = concat.expressions
+        while len(args) > width:
+            groups = []
+            for start in range(0, len(args), width):
+                chunk = args[start : start + width]
+                groups.append(exp.Paren(this=exp.Concat(**{**concat.args, "expressions": chunk})))
+            concat.set("expressions", groups)
+            args = groups
+
+
+def _transpile_to_duckdb(bq_sql: str) -> list[str]:
+    """Transpile BigQuery SQL to DuckDB, pinning NUMERIC precision on the way.
+
+    The same parse-then-generate ``sqlglot.transpile(bq_sql, read="bigquery",
+    write="duckdb")`` does, with :func:`_pin_numeric_precision` applied in between.
+    """
+    duckdb_dialect = sqlglot.Dialect.get_or_raise("duckdb")
+    out: list[str] = []
+    for tree in sqlglot.parse(bq_sql, read="bigquery"):
+        if not isinstance(tree, exp.Expression):  # ``parse`` is typed ``Expr | None``
+            out.append("")
+            continue
+        _pin_numeric_precision(tree)
+        _bytes_column_limits(tree)
+        _wide_decimal_comparisons(tree)
+        _group_wide_concats(tree)
+        out.append(duckdb_dialect.generate(tree, copy=False, pretty=False))
+    return out
 
 
 def _resolve_caller(caller: CallerIdentity | None) -> CallerIdentity:
@@ -324,12 +475,7 @@ class SQLTranslator:
 
         # 3. SQLGlot transpile.
         try:
-            transpiled_list = sqlglot.transpile(
-                bq_sql_for_transpile,
-                read="bigquery",
-                write="duckdb",
-                pretty=False,
-            )
+            transpiled_list = _transpile_to_duckdb(bq_sql_for_transpile)
         except sqlglot.errors.ParseError as exc:
             return Err(sql_parse_error(str(exc)))
         except sqlglot.errors.OptimizeError as exc:

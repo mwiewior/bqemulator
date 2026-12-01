@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import base64
 import datetime as _datetime
+import operator
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -280,6 +281,33 @@ def bqemu_normalize_casefold(value: str | None, form: str | None) -> str | None:
     if value is None:
         return None
     return unicodedata.normalize(_coerce_normalize_form(form), value).casefold()
+
+
+def bqemu_wide_decimal_compare(a: str, a_type: str, b: str, b_type: str, op: str) -> bool:
+    """Compare exact decimal strings beyond DuckDB DECIMAL capacity, preserving float coercion."""
+    types = (a_type, b_type)
+    numeric = {
+        "BIGNUMERIC",
+        "BIGINT",
+        "INTEGER",
+        "SMALLINT",
+        "TINYINT",
+        "HUGEINT",
+        "DOUBLE",
+        "FLOAT",
+    }
+    if not all(t in numeric or t.startswith("DECIMAL(") for t in types):
+        raise ValueError("A BIGNUMERIC comparison requires a numeric operand")
+    convert = float if any(t in {"DOUBLE", "FLOAT"} for t in types) else Decimal
+    operations = {
+        "eq": operator.eq,
+        "neq": operator.ne,
+        "lt": operator.lt,
+        "lte": operator.le,
+        "gt": operator.gt,
+        "gte": operator.ge,
+    }
+    return operations[op](convert(a), convert(b))
 
 
 def bqemu_to_bignumeric(value: str | None) -> Decimal | None:
@@ -850,6 +878,13 @@ def bqemu_format_timestamp_iso(
         ts = ts.replace(tzinfo=_datetime.UTC)
     local_ts = ts.astimezone(target_tz)
     py_fmt = _EZ_SPECIFIER_RE.sub("%z", fmt)
+    # strftime has no millisecond directive. Consume %% in pairs so literals survive.
+    directives = {
+        "%E3S": f"{local_ts.second:02d}.{local_ts.microsecond // 1000:03d}",
+        "%E4Y": f"{local_ts.year:04d}",
+        "%%": "%%",
+    }
+    py_fmt = re.sub(r"%%|%E3S|%E4Y", lambda m: directives[m.group()], py_fmt)
     rendered = local_ts.strftime(py_fmt)
     # Python's ``%z`` produces ``+HHMM`` (no colon). Re-insert the colon
     # at every ``%z``-derived offset so the on-the-wire shape matches
@@ -1614,6 +1649,12 @@ def register_builtin_udfs(connection: duckdb.DuckDBPyConnection) -> None:
         ["VARCHAR"],
         "BIGINT",
         null_handling="special",
+    )
+    connection.create_function(
+        "bqemu_wide_decimal_compare",
+        bqemu_wide_decimal_compare,
+        ["VARCHAR"] * 5,
+        "BOOLEAN",
     )
     # ``bqemu_to_bignumeric`` returns DECIMAL(38, 10). The scale of 10
     # is deliberate — every DECIMAL with ``scale > 9`` is reported as
