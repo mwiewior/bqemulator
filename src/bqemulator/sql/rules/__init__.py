@@ -38,6 +38,7 @@ def get_all_rules() -> list[TranslationRule]:
 from bqemulator.sql.rules import aggregate_types as _aggregate_types  # noqa: E402, F401
 from bqemulator.sql.rules import array_helpers as _array_helpers  # noqa: E402, F401
 from bqemulator.sql.rules import datetime_semantics as _datetime_semantics  # noqa: E402, F401
+from bqemulator.sql.rules import float_text as _float_text  # noqa: E402, F401
 from bqemulator.sql.rules import interval_rules as _interval_rules  # noqa: E402, F401
 from bqemulator.sql.rules import iso_date_parts as _iso_date_parts  # noqa: E402, F401
 from bqemulator.sql.rules import json_helpers as _json_helpers  # noqa: E402, F401
