@@ -15,6 +15,8 @@ tasks concurrently.
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
+import re
 from typing import TYPE_CHECKING, Any
 
 import sqlglot
@@ -105,6 +107,59 @@ def _pin_numeric_precision(tree: exp.Expression) -> None:
             )
 
 
+def _wide_integer_literal(node: exp.Expression) -> str | None:
+    if (
+        isinstance(node, exp.Cast)
+        and node.to.is_type(exp.DataType.Type.BIGDECIMAL)
+        and not node.to.expressions
+    ):
+        arg = node.this
+    elif isinstance(node, exp.Anonymous) and node.name.lower() == "bqemu_to_bignumeric":
+        arg = next(iter(node.expressions), None)
+    else:
+        return None
+    if (
+        not isinstance(arg, exp.Literal)
+        or not arg.is_string
+        or not re.fullmatch(
+            r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", arg.this
+        )
+    ):
+        return None
+    try:
+        value = Decimal(arg.this)
+    except InvalidOperation:
+        return None
+    # BigQuery's signed 256-bit coefficient has scale 38. DuckDB DECIMAL
+    # stops at 38 digits. Only route in-range integral thresholds it cannot hold.
+    limit = (2**255 - 1) // 10**38
+    if value.adjusted() != 38 or value != value.to_integral_value() or value.copy_abs() > limit:
+        return None
+    return str(int(value))
+
+
+def _wide_decimal_comparisons(tree: exp.Expression) -> None:
+    comparisons = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+    for pred in list(tree.find_all(*comparisons)):
+        operands = (pred.this, pred.expression)
+        wide = [_wide_integer_literal(arg) for arg in operands]
+        if not any(wide):
+            continue
+        args = []
+        for arg, literal in zip(operands, wide, strict=True):
+            if literal is not None:
+                args.extend((exp.Literal.string(literal), exp.Literal.string("BIGNUMERIC")))
+            else:
+                args.extend(
+                    (
+                        exp.cast(arg.copy(), "TEXT"),
+                        exp.Anonymous(this="TYPEOF", expressions=[arg.copy()]),
+                    )
+                )
+        args.append(exp.Literal.string(pred.key))
+        pred.replace(exp.Anonymous(this="bqemu_wide_decimal_compare", expressions=args))
+
+
 def _group_wide_concats(tree: exp.Expression) -> None:
     """Bound the depth of SQLGlot's null-propagating CAST/|| chain when reparsed."""
     width = 16
@@ -132,6 +187,7 @@ def _transpile_to_duckdb(bq_sql: str) -> list[str]:
             out.append("")
             continue
         _pin_numeric_precision(tree)
+        _wide_decimal_comparisons(tree)
         _group_wide_concats(tree)
         out.append(duckdb_dialect.generate(tree, copy=False, pretty=False))
     return out
